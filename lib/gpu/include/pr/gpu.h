@@ -330,6 +330,11 @@ typedef struct PrGpuDeviceOptions {
     PrGpuDeviceReadyFn PR_NULLABLE ready;
     void* PR_NULLABLE readyContext;
 
+    // Makes pipelines for draws in the background where the backend can, which is WebGPU's, whose page would otherwise
+    // stall the whole browser while it compiles them. prGpuPipelineCreateGraphics then returns before the pipeline is
+    // made (prGpuDevicePendingPipelines). Work that is submitted with such a pipeline waits for it, as without this.
+    bool backgroundPipelines;
+
     // The objects that the device holds at once. A limit of zero takes the default's (prGpuDeviceLimitsDefault).
     PrGpuDeviceLimits limits;
 } PrGpuDeviceOptions;
@@ -344,6 +349,10 @@ void prGpuDeviceDestroy(PrGpuDevice* PR_NULLABLE device);
 // Returns true once the device's creation is done, whether it succeeded or failed. Once true, it stays true. Everything
 // that the creation made is visible to the calling thread after the call returns true.
 bool prGpuDeviceIsReady(const PrGpuDevice* device);
+
+// Returns the number of pipelines that the device is making in the background
+// (PrGpuDeviceOptions::backgroundPipelines). A caller that holds its work back until there are none never stalls on one.
+uint32_t prGpuDevicePendingPipelines(const PrGpuDevice* device);
 
 // Returns why the device is lost: the status that its creation failed with, such as NotSupported for a system without
 // an adapter that the backend supports, or Lost for a device that the system took away. Returns Ok for a device that is

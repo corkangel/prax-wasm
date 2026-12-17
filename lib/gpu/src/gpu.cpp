@@ -249,6 +249,10 @@ bool prGpuDeviceIsReady(const PrGpuDevice* device) {
     return device->stageFn(device) != PrGpuDeviceStage_Creating;
 }
 
+uint32_t prGpuDevicePendingPipelines(const PrGpuDevice* device) {
+    return device->pendingPipelinesFn != nullptr ? device->pendingPipelinesFn(device) : 0;
+}
+
 PrStatus prGpuDeviceLostStatus(const PrGpuDevice* device) {
     return device->lostStatusFn(device);
 }

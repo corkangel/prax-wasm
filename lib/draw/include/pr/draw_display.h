@@ -120,7 +120,9 @@ void prDrawPresenterWait(PrDrawPresenter* presenter);
 
 // Acquires the swap chain's next frame, renders the frame that `desc` describes into it (prDrawDisplayRender), and
 // presents and submits it. Returns what prGpuSwapChainAcquire or prDrawDisplayRender returns, and InvalidState if the
-// device cannot begin a command buffer. Nothing is presented on failure.
+// device cannot begin a command buffer. Returns Cancelled while the device makes pipelines in the background
+// (prGpuDevicePendingPipelines), those that this frame is the first to need among them: the application presents again
+// once there are none, and the window keeps what it shows. Nothing is presented on failure.
 PrStatus prDrawPresenterPresent(PrDrawPresenter* presenter, const PrDrawPresentDesc* desc);
 
 // Returns the counts of the work that preparing the last presented frame produced (prDrawFrameStats).

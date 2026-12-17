@@ -40,7 +40,9 @@ extern "C" bool prGpuWebgpuTextureCreateView(uint32_t device, uint32_t id, uint3
 extern "C" void prGpuWebgpuTextureWrite(uint32_t device, uint32_t id, uint32_t level, uint32_t x, uint32_t y, uint32_t z,
     uint32_t width, uint32_t height, uint32_t depth, const void* data, uint32_t rowBytes, uint32_t rows, uint64_t size);
 extern "C" bool prGpuWebgpuSamplerCreate(uint32_t device, uint32_t id, const uint32_t* words);
-extern "C" bool prGpuWebgpuPipelineCreate(uint32_t device, uint32_t id, const uint32_t* words, uint32_t wordCount);
+extern "C" bool prGpuWebgpuPipelineCreate(uint32_t device, uint32_t id, const uint32_t* words, uint32_t wordCount,
+    bool background);
+extern "C" uint32_t prGpuWebgpuPipelinesPending(uint32_t device);
 extern "C" void prGpuWebgpuPipelineRelease(uint32_t device, uint32_t id);
 extern "C" void prGpuWebgpuSubmit(uint32_t device, const uint32_t* words, uint32_t wordCount, const uint32_t* streams,
     uint32_t streamCount, uint64_t fence);
@@ -327,6 +329,7 @@ struct WebgpuDevice : GpuSharedDevice {
     uint32_t page;                      // the page's id of the GPUDevice, or zero before it is ready
     bool waits;                         // the program suspends to wait for the page (prGpuWebgpuWaits)
     bool lost;
+    bool backgroundPipelines;           // PrGpuDeviceOptions::backgroundPipelines
     WebgpuFeatures webgpuFeatures;
     GpuSharedTable<WebgpuResource> resources;
     GpuSharedTable<PrGpuSamplerDesc> samplers;
@@ -788,7 +791,7 @@ PrStatus pipelineCreate(WebgpuDevice* d, const RawArray<uint32_t>& words, const 
     const uint32_t id = addPipeline(d, pipeline);
     if (id == 0)
         return PrStatus_Limit;
-    if (!prGpuWebgpuPipelineCreate(d->page, id, words.data, words.count)) {
+    if (!prGpuWebgpuPipelineCreate(d->page, id, words.data, words.count, d->backgroundPipelines)) {
         d->pipelines[id] = WebgpuPipeline{};
         d->pipelines.free(id);
         return PrStatus_NotSupported;
@@ -878,6 +881,11 @@ void pipelineRelease(PrGpuDevice* device, PrGpuPipeline pipeline) {
 
 PrGpuExtent pipelineGroupSize(const PrGpuDevice* device, PrGpuPipeline pipeline) {
     return webgpuOf(device)->pipelines[pipeline.id].groupSize;
+}
+
+uint32_t pendingPipelines(const PrGpuDevice* device) {
+    const WebgpuDevice* d = webgpuOf(device);
+    return d->page != 0 && !d->lost ? prGpuWebgpuPipelinesPending(d->page) : 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1518,6 +1526,8 @@ PrGpuDevice* prGpuWebgpuCreate(const PrGpuDeviceOptions* PR_NULLABLE options) {
     d->pipelineRetainFn = pipelineRetain;
     d->pipelineReleaseFn = pipelineRelease;
     d->pipelineGroupSizeFn = pipelineGroupSize;
+    d->pendingPipelinesFn = pendingPipelines;
+    d->backgroundPipelines = o.backgroundPipelines;
     d->commandsBeginFn = commandsBegin;
     d->swapChainCreateFn = swapChainCreate;
     d->shaderTarget = PrGpuShaderTarget_Wgsl;

@@ -350,6 +350,8 @@ PrStatus prDrawPresenterPresent(PrDrawPresenter* presenter, const PrDrawPresentD
     PrGpuSwapChainInfo info = prGpuSwapChainInfo(presenter->swapChain);
     status = prDrawDisplayRender(presenter->display, presenter->frame, &presenter->mapped, commands, acquired.color,
         info, desc);
+    if (status == PrStatus_Ok && prGpuDevicePendingPipelines(presenter->display->device) != 0)
+        status = PrStatus_Cancelled;
     if (status != PrStatus_Ok) {
         prGpuCommandsCancel(commands);
         return status;

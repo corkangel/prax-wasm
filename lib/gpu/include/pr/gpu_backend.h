@@ -262,6 +262,9 @@ struct PrGpuDevice {
     void (*pipelineReleaseFn)(PrGpuDevice* device, PrGpuPipeline pipeline);
     PrGpuExtent (*pipelineGroupSizeFn)(const PrGpuDevice* device, PrGpuPipeline pipeline);
 
+    // Null on a backend that makes every pipeline during its creation.
+    uint32_t (*PR_NULLABLE pendingPipelinesFn)(const PrGpuDevice* device);
+
     bool (*commandsBeginFn)(PrGpuDevice* device, const PrGpuCommandsOptions* options,
         PrGpuCommands* PR_NULLABLE* PR_NONNULL out);
     PrStatus (*swapChainCreateFn)(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
