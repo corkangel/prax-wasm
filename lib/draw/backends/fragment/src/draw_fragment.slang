@@ -779,46 +779,39 @@ float4 readLevel(ImageSource r, Texture2D<float4> image, uint level, uint sampli
     l.y.levelSize = size.y;
     l.alpha = r.alpha;
     uv *= scale;
-    if (sampling == PrDrawSampling_Nearest)
-        return levelTexel(image, l, tapIndex(floor(uv.x), l.x), tapIndex(floor(uv.y), l.y));
-    float2 f = uv - 0.5;
+    // The taps along each axis: one for Nearest, two for Linear and four for Cubic. One loop reads every filter's texels,
+    // because the compiler inlines a copy of levelTexel and tapIndex for each place that calls them.
+    bool cubic = sampling == PrDrawSampling_Cubic;
+    bool nearest = sampling == PrDrawSampling_Nearest;
+    float2 f = nearest ? uv : uv - 0.5;
     float2 first = floor(f);
     float2 t = f - first;
-    if (sampling == PrDrawSampling_Cubic) {
-        float4 wx = cubicWeights(t.x);
-        float4 wy = cubicWeights(t.y);
-        int xs[4];
-        int ys[4];
-        for (int i = 0; i < 4; ++i) {
-            xs[i] = tapIndex(first.x + float(i - 1), l.x);
-            ys[i] = tapIndex(first.y + float(i - 1), l.y);
-        }
-        float4 result = (float4)0;
-        for (int j = 0; j < 4; ++j) {
-            for (int i = 0; i < 4; ++i)
-                result += levelTexel(image, l, xs[i], ys[j]) * (wx[i] * wy[j]);
-        }
+    float4 wx = float4(1 - t.x, t.x, 0, 0);
+    float4 wy = float4(1 - t.y, t.y, 0, 0);
+    uint taps = 2;
+    if (nearest) {
+        wx = float4(1, 0, 0, 0);
+        wy = float4(1, 0, 0, 0);
+        taps = 1;
+    } else if (cubic) {
+        wx = cubicWeights(t.x);
+        wy = cubicWeights(t.y);
+        first -= 1;
+        taps = 4;
+    }
+    float4 result = (float4)0;
+    [loop]
+    for (uint k = 0; k < taps * taps; ++k) {
+        uint i = k % taps;
+        uint j = k / taps;
+        int x = tapIndex(first.x + float(i), l.x);
+        int y = tapIndex(first.y + float(j), l.y);
+        result += levelTexel(image, l, x, y) * (pick4(wx[0], wx[1], wx[2], wx[3], i) * pick4(wy[0], wy[1], wy[2], wy[3], j));
+    }
+    if (cubic) {
         result.a = clamp(result.a, 0.0, 1.0);
         result.rgb = clamp(result.rgb, 0.0, result.a);
-        return result;
     }
-    int left = tapIndex(first.x, l.x);
-    int right = tapIndex(first.x + 1, l.x);
-    int top = tapIndex(first.y, l.y);
-    int bottom = tapIndex(first.y + 1, l.y);
-    float4 upper = lerp(levelTexel(image, l, left, top), levelTexel(image, l, right, top), t.x);
-    float4 lower = lerp(levelTexel(image, l, left, bottom), levelTexel(image, l, right, bottom), t.x);
-    return lerp(upper, lower, t.y);
-}
-
-// Reads an image by texel reads at (u, v), in the first level's texels from the source's origin, between the two levels
-// that `lod` falls between.
-float4 readTrilinear(ImageSource source, Texture2D<float4> image, float2 uv, float lod, uint levels) {
-    uint low = uint(lod);
-    float t = lod - float(low);
-    float4 result = readLevel(source, image, low, PrDrawSampling_Linear, uv);
-    if (t > 0 && low + 1 < levels)
-        result = lerp(result, readLevel(source, image, low + 1, PrDrawSampling_Linear, uv), t);
     return result;
 }
 
@@ -837,30 +830,52 @@ float4 readImage(ImageSource source, Texture2D<float4> image, float2 uv, float2 
     float b = length(dy);
     float major = max(a, b);
     float minor = min(a, b);
-    if (source.sampling != PrDrawSampling_Mipmap || levels < 2 || !(major > 1)) {
-        uint sampling = source.sampling == PrDrawSampling_Mipmap ? PrDrawSampling_Linear : source.sampling;
-        return readLevel(source, image, 0, sampling, uv);
+    uint sampling = source.sampling == PrDrawSampling_Mipmap ? PrDrawSampling_Linear : source.sampling;
+    float2 axis = (float2)0;
+    uint taps = 1;
+    float lod = 0;
+    if (source.sampling == PrDrawSampling_Mipmap && levels >= 2 && major > 1) {
+        axis = a >= b ? dx : dy;
+        float ratio = minor > 0 ? ceil(major / minor) : float(kMaxAnisotropy);
+        taps = uint(clamp(ratio, 1.0, float(kMaxAnisotropy)));
+        lod = clamp(log2(max(major / float(taps), minor)), 0.0, float(levels - 1));
     }
-    float2 axis = a >= b ? dx : dy;
-    float ratio = minor > 0 ? ceil(major / minor) : float(kMaxAnisotropy);
-    uint taps = uint(clamp(ratio, 1.0, float(kMaxAnisotropy)));
-    float lod = clamp(log2(max(major / float(taps), minor)), 0.0, float(levels - 1));
+    // Each tap reads the two levels that `lod` falls between, or the lower one where it falls on it. One loop makes every
+    // read, because the compiler inlines a copy of readLevel for each place that calls it.
+    uint low = uint(lod);
+    float t = lod - float(low);
+    uint each = t > 0 && low + 1 < levels ? 2 : 1;
     float4 result = (float4)0;
-    for (uint i = 0; i < taps; ++i)
-        result += readTrilinear(source, image, uv + axis * ((float(i) + 0.5) / float(taps) - 0.5), lod, levels);
+    [loop]
+    for (uint i = 0; i < taps * each; ++i) {
+        uint tap = i / each;
+        uint upper = i % each;
+        float2 at = uv + axis * ((float(tap) + 0.5) / float(taps) - 0.5);
+        float weight = each == 1 ? 1.0 : upper == 1 ? t : 1 - t;
+        result += readLevel(source, image, low + upper, sampling, at) * weight;
+    }
     return result / float(taps);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Image paints
 
-// Samples an image at (u, v) as the record's `read` says. `dx` and `dy` are the change in (u, v) to the pixel's right
-// and lower neighbors, which Mipmap sampling reads if `footprint`. The record must be one that the class `Class` takes.
-float4 imageColor<let Class : uint>(FragmentPaint r, ImageSource source, Texture2D<float4> image, float2 uv,
-        float2 dx, float2 dy, bool footprint) {
+// Where a pixel samples an image: the point (u, v), in the first level's texels from the source's origin, and the change
+// in it to the pixel's right and lower neighbors, which Mipmap sampling reads if `footprint`.
+struct ImagePoint {
+    ImageSource source;
+    float2 uv;
+    float2 dx;
+    float2 dy;
+    bool footprint;
+};
+
+// Samples an image at a point as the record's `read` says. The record must be one that the class `Class` takes.
+float4 imageColor<let Class : uint>(FragmentPaint r, ImagePoint p, Texture2D<float4> image) {
     if (!evaluatesAll(Class) || r.read != FragmentImageRead_Texels)
-        return sampleImage<Class>(source, image, frameSampler(slotLayer0Sampler, r.sampler), uv, dx, dy, footprint);
-    return readImage(source, image, uv, footprint ? dx : (float2)0, footprint ? dy : (float2)0);
+        return sampleImage<Class>(p.source, image, frameSampler(slotLayer0Sampler, r.sampler), p.uv, p.dx, p.dy,
+                                  p.footprint);
+    return readImage(p.source, image, p.uv, p.footprint ? p.dx : (float2)0, p.footprint ? p.dy : (float2)0);
 }
 
 // The piece of an image drawn in pieces at a point of brush space, picked as fragment.h describes.
@@ -881,8 +896,9 @@ uint pieceAt(FragmentPaint r, float2 b) {
     return best;
 }
 
-// An image in pieces' color at the pixel, whose center maps to `b` in brush space: its piece's texels, clamped to them.
-float4 piecePaint(FragmentPaint r, float2 b, float2 pixel, Texture2D<float4> image) {
+// Where the pixel, whose center maps to `b` in brush space, samples an image in pieces: its piece's texels, clamped to
+// them.
+ImagePoint piecePoint(FragmentPaint r, float2 b, float2 pixel) {
     uint i = pieceAt(r, b);
     float4 d = framePieces[(r.pieces + i) * 2];
     float4 s = framePieces[(r.pieces + i) * 2 + 1];
@@ -903,7 +919,13 @@ float4 piecePaint(FragmentPaint r, float2 b, float2 pixel, Texture2D<float4> ima
         dx = (mapPoint(r.brush, pixel + float2(1, 0)) - b) * scale;
         dy = (mapPoint(r.brush, pixel + float2(0, 1)) - b) * scale;
     }
-    return imageColor<FragmentClass_General>(r, piece, image, uv, dx, dy, footprint);
+    ImagePoint result;
+    result.source = piece;
+    result.uv = uv;
+    result.dx = dx;
+    result.dy = dy;
+    result.footprint = footprint;
+    return result;
 }
 
 // Returns `k`, a distance along an axis that repeats from the first tile's start, moved into the first copy from the
@@ -939,12 +961,11 @@ bool intoCopy(inout float k, float size, float period, inout uint mode) {
     return true;
 }
 
-// An image brush's color at the pixel, whose center maps to `b` in brush space, read from `image`, a plane whose texels
-// are the image's texels times `planeScale`, and whose point for an image texel's point p is p * planeScale +
-// planeShift. An image of one plane has a scale of one and no shift. The record must be one that the class `Class`
-// takes.
-float4 imagePlane<let Class : uint>(FragmentPaint r, float2 b, float2 pixel, Texture2D<float4> image, float2 planeScale,
-        float2 planeShift) {
+// Where the pixel, whose center maps to `b` in brush space, samples a plane of an image brush. The plane's texels are the
+// image's texels times `planeScale`, and its point for an image texel's point p is p * planeScale + planeShift. An image
+// of one plane has a scale of one and no shift. Clears `lands` if the pixel falls between copies of the image.
+ImagePoint imagePoint(FragmentPaint r, float2 b, float2 pixel, float2 planeScale, float2 planeShift, out bool lands) {
+    lands = true;
     float4 tileRect = r.tile;
     float4 texels = r.texels * planeScale.xyxy;
     float2 tile = tileRect.zw - tileRect.xy;
@@ -976,49 +997,78 @@ float4 imagePlane<let Class : uint>(FragmentPaint r, float2 b, float2 pixel, Tex
         float u = local.x;
         float v = local.y;
         if (!(intoCopy(u, tile.x, spaced.x, source.tileX) && intoCopy(v, tile.y, spaced.y, source.tileY)))
-            return (float4)0;
+            lands = false;
         local = float2(u, v);
     }
     uv = float2(nearCopy(local.x, tile.x, spaced.x, source.tileX), nearCopy(local.y, tile.y, spaced.y, source.tileY))
          * scale + planeShift;
-    return imageColor<Class>(r, source, image, uv, dx, dy, footprint);
+    ImagePoint result;
+    result.source = source;
+    result.uv = uv;
+    result.dx = dx;
+    result.dy = dy;
+    result.footprint = footprint;
+    return result;
 }
 
 // An image brush's color at the pixel, whose center maps to `b` in brush space. The record must be one that the class
-// `Class` takes.
-float4 imagePaint<let Class : uint>(FragmentPaint r, float2 b, float2 pixel, Texture2D<float4> image) {
-    return imagePlane<Class>(r, b, pixel, image, (float2)1, (float2)0);
+// `Class` takes. An image and an image in pieces are sampled by one call, because the compiler inlines a copy of the
+// sampling code for each call.
+float4 imagePaint<let Class : uint>(FragmentPaint r, float2 b, float2 pixel) {
+    ImagePoint p;
+    if (evaluatesAll(Class) && r.pieceCount != 0) {
+        p = piecePoint(r, b, pixel);
+    } else {
+        bool lands;
+        p = imagePoint(r, b, pixel, (float2)1, (float2)0, lands);
+        if (!lands)
+            return (float4)0;
+    }
+    return imageColor<Class>(r, p, frameTexture(slotLayer0, r.texture - 1));
 }
+
+#if !defined(PR_DRAW_FRAGMENT_SLOTS)
 
 // An image brush of a picture in planes of Y'CbCr at the pixel, whose center maps to `b` in brush space: each plane
 // sampled as an image of RGB is, and converted by the record's conversion (FragmentPaint::matrix). Conversion is
 // affine, so filtering the planes and then converting equals converting texels and then filtering them. The picture is
-// opaque where its luma covers the pixel.
+// opaque where its luma covers the pixel. Through slots, no paint reads planes: the frame resolves the picture first.
 float4 ycbcrPaint(FragmentPaint r, float2 b, float2 pixel) {
     uint at = r.matrix - 1;
     float2 chromaScale = float2(frameFilterData[at + 12], frameFilterData[at + 13]);
     float2 chromaShift = float2(frameFilterData[at + 14], frameFilterData[at + 15]);
-    float4 luma = imagePlane<FragmentClass_General>(r, b, pixel, frameTexture(slotLayer0, r.texture - 1), (float2)1,
-                                                    (float2)0);
-    if (!(luma.a > 0))
-        return (float4)0;
-    float4 chroma = imagePlane<FragmentClass_General>(r, b, pixel, frameTexture(slotLayer0, r.chroma - 1), chromaScale,
-                                                      chromaShift);
-    float2 c = chroma.a > 0 ? chroma.rg / chroma.a : (float2)0;
-    if (r.chromaR != 0) {
-        float4 cr = imagePlane<FragmentClass_General>(r, b, pixel, frameTexture(slotLayer0, r.chromaR - 1),
-                                                      chromaScale, chromaShift);
-        c.y = cr.a > 0 ? cr.r / cr.a : 0;
+    float4 s = float4(0, 0, 0, 1);
+    float alpha = 0;
+    uint planes = r.chromaR != 0 ? 3 : 2;
+    [loop]
+    for (uint plane = 0; plane < planes; ++plane) {
+        uint texture = plane == 0 ? r.texture : plane == 1 ? r.chroma : r.chromaR;
+        bool lands;
+        ImagePoint p = imagePoint(r, b, pixel, plane == 0 ? (float2)1 : chromaScale, plane == 0 ? (float2)0 : chromaShift,
+                                  lands);
+        float4 c = lands ? imageColor<FragmentClass_General>(r, p, frameTexture(slotLayer0, texture - 1)) : (float4)0;
+        float2 value = c.a > 0 ? c.rg / c.a : (float2)0;
+        if (plane == 0) {
+            if (!(c.a > 0))
+                return (float4)0;
+            s.x = value.x;
+            alpha = c.a;
+        } else if (plane == 1) {
+            s.yz = value;
+        } else {
+            s.z = value.x;
+        }
     }
-    float4 s = float4(luma.r / luma.a, c, 1);
     float3 rgb;
     [ForceUnroll]
     for (uint row = 0; row < 3; ++row) {
         rgb[row] = frameFilterData[at + row * 4] * s.x + frameFilterData[at + row * 4 + 1] * s.y
                    + frameFilterData[at + row * 4 + 2] * s.z + frameFilterData[at + row * 4 + 3];
     }
-    return float4(saturate(rgb) * luma.a, luma.a);
+    return float4(saturate(rgb) * alpha, alpha);
 }
+
+#endif
 
 // A layer's pixel at a pixel of the target, transparent outside it. The layer covers `rect` of the target, and its
 // pixel (0, 0) is the texel `texel`.
@@ -1361,14 +1411,13 @@ Shaded shade<let Class : uint>(Fragment input) {
     if (evaluatesAll(Class) && r.kind == FragmentPaintKind_Solid) {
         result.paint = color;
     } else if (evaluatesImagePaints(Class) && r.kind == FragmentPaintKind_Image) {
-        Texture2D<float4> image = frameTexture(slotLayer0, r.texture - 1);
         float4 texel;
-        if (evaluatesAll(Class) && r.pieceCount != 0)
-            texel = piecePaint(r, b, pixel, image);
-        else if (evaluatesAll(Class) && r.matrix != 0)
+#if !defined(PR_DRAW_FRAGMENT_SLOTS)
+        if (evaluatesAll(Class) && r.pieceCount == 0 && r.matrix != 0)
             texel = ycbcrPaint(r, b, pixel);
         else
-            texel = imagePaint<Class>(r, b, pixel, image);
+#endif
+            texel = imagePaint<Class>(r, b, pixel);
         result.paint = (evaluatesAll(Class) && r.limit > 0 ? limited(texel, r.limit) : texel) * color;
     } else if (evaluatesLayerPaints(Class) && r.kind == FragmentPaintKind_Layer) {
         float4 texel = frameLayerAt(0, r.texture, pixel);
