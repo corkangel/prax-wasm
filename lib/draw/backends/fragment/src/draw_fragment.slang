@@ -275,30 +275,37 @@ ClassVertexOut classVertex(uint corner : SV_VertexID, uint drawn : SV_InstanceID
 // (draw_fragment_constants.h). The class is a constant of each entry point, so the code that only other instances need
 // is compiled out. The code that a specialization keeps is the general code, so it renders what the general shader
 // renders.
+[ForceInline]
 uint classKind(uint c) {
     return c >= FragmentClass_BasicClipped ? c - kFragmentClassClipped : c;
 }
 
+[ForceInline]
 bool evaluatesAll(uint c) {
     return c == FragmentClass_General;
 }
 
+[ForceInline]
 bool evaluatesRoundCoverage(uint c) {
     return evaluatesAll(c) || classKind(c) == FragmentClass_Round;
 }
 
+[ForceInline]
 bool evaluatesShadowCoverage(uint c) {
     return evaluatesAll(c) || classKind(c) == FragmentClass_Shadow;
 }
 
+[ForceInline]
 bool evaluatesImagePaints(uint c) {
     return evaluatesAll(c) || classKind(c) == FragmentClass_Image || classKind(c) == FragmentClass_Round;
 }
 
+[ForceInline]
 bool evaluatesLayerPaints(uint c) {
     return evaluatesAll(c) || classKind(c) == FragmentClass_Layer || classKind(c) == FragmentClass_Round;
 }
 
+[ForceInline]
 bool evaluatesClipShapes(uint c) {
     return evaluatesAll(c) || c >= FragmentClass_BasicClipped;
 }
